@@ -23,7 +23,11 @@ async function readText(path: string): Promise<string> {
     return readFileSync(path, "utf8");
   } catch (err: any) {
     // ENOENT = new file — return empty, let diff show it
-    if (err?.code === "ENOENT") return "";
+    if (err?.code === "ENOENT") {
+      console.error(`[nvim-approve] New file: ${path}`);
+      return "";
+    }
+    console.error(`[nvim-approve] Failed to read ${path}:`, err);
     throw err;
   }
 }
@@ -57,6 +61,7 @@ export default function (pi: ExtensionAPI) {
     try {
       proposed = computeProposed(event.toolName, input, original);
     } catch (error) {
+      console.error(`[nvim-approve] Preview failed for ${displayPath}:`, error);
       return {
         block: true,
         reason: `nvim-approve: preview failed (${error instanceof Error ? error.message : String(error)})`,
@@ -69,7 +74,7 @@ export default function (pi: ExtensionAPI) {
     }
 
     // ── Open nvim for review ───────────────────────────
-    const { result, acceptedContent } = reviewInNvim(
+    const { result, acceptedContent, proposedModified } = reviewInNvim(
       currentConfig,
       ctx.cwd,
       original,
@@ -81,12 +86,14 @@ export default function (pi: ExtensionAPI) {
 
     // Explicit cancel (cq! → non-zero exit, no result file)
     if (result === null) {
+      console.error(`[nvim-approve] Cancelled: ${displayPath}`);
       ctx.abort();
       return { block: true, reason: "nvim-approve: cancelled" };
     }
 
     // Reject
     if (result.action === "reject") {
+      console.error(`[nvim-approve] Rejected: ${displayPath}`);
       return {
         block: true,
         reason: `nvim-approve: change rejected for ${displayPath}`,
@@ -95,6 +102,7 @@ export default function (pi: ExtensionAPI) {
 
     // Rethink (comment): agent gets feedback, should retry
     if (result.action === "comment") {
+      console.error(`[nvim-approve] Rethink requested for ${displayPath}: ${result.commentText.slice(0, 80)}`);
       return {
         block: true,
         reason:
@@ -105,6 +113,7 @@ export default function (pi: ExtensionAPI) {
 
     // Approve
     if (result.action === "approve") {
+      console.error(`[nvim-approve] Approved: ${displayPath}${proposedModified ? " (user-edited)" : ""}`);
       if (event.toolName === "write") {
         input.content = acceptedContent;
       } else if (acceptedContent !== proposed) {
@@ -120,10 +129,12 @@ export default function (pi: ExtensionAPI) {
             input.edits = replacement;
           } else {
             // compactReplacement failed — use full file replacement
+            console.error(`[nvim-approve] Compact failed — using full replacement for ${displayPath}`);
             input.edits = [{ oldText: original, newText: acceptedContent }];
           }
         } catch {
           // If compaction throws, use full file replacement
+          console.error(`[nvim-approve] Compact threw — using full replacement for ${displayPath}`);
           input.edits = [{ oldText: original, newText: acceptedContent }];
         }
       }

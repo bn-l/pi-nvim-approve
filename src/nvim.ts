@@ -222,12 +222,22 @@ export function parseResult(
   if (!existsSync(resultFile)) return null;
   try {
     const raw = readFileSync(resultFile, "utf8");
-    if (!raw.trim()) return null;
+    if (!raw.trim()) {
+      console.error("[nvim-approve] Empty result file");
+      return null;
+    }
     const parsed = JSON.parse(raw) as ReviewResult;
-    if (parsed.token !== token) return null;
-    if (!["approve", "reject", "comment"].includes(parsed.action)) return null;
+    if (parsed.token !== token) {
+      console.error("[nvim-approve] Token mismatch in result file");
+      return null;
+    }
+    if (!["approve", "reject", "comment"].includes(parsed.action)) {
+      console.error(`[nvim-approve] Unknown action: ${parsed.action}`);
+      return null;
+    }
     return parsed;
-  } catch {
+  } catch (err) {
+    console.error("[nvim-approve] Failed to parse result file:", err);
     return null;
   }
 }
@@ -271,7 +281,14 @@ export function reviewInNvim(
 
   try {
     const [cmd, ...args] = parseEditor(config.editor);
-    const spawnArgs = [...args, "-u", runtimePath, originalFile];
+    if (!cmd) {
+      console.error(`[nvim-approve] Invalid editor command: "${config.editor}"`);
+      throw new Error(
+        `Invalid editor command "${config.editor}". ` +
+        `Set a valid editor in /nvim-approve settings.`
+      );
+    }
+    const spawnArgs: string[] = [...args, "-u", runtimePath, originalFile];
 
     // Handle tmux if running inside tmux
     if (process.env.TMUX && process.env.TMUX_PANE && cmd !== "tmux") {
@@ -301,12 +318,14 @@ export function reviewInNvim(
     // OR spawn failure (ENOENT, crash, etc.)
     if (result.status !== 0 && !existsSync(resultFile)) {
       if (result.error) {
-        // Editor not found, crashed, or failed to launch
+        const msg = `[nvim-approve] Editor spawn failed (${cmd}): ${result.error.message}`;
+        console.error(msg);
         throw new Error(
           `Failed to launch editor (${cmd}): ${result.error.message}. ` +
           `Install nvim or set editor in /nvim-approve settings.`
         );
       }
+      console.error(`[nvim-approve] Editor exited ${result.status} with no result file`);
       return { result: null, proposedModified: false, acceptedContent: proposedContent };
     }
 
@@ -325,6 +344,10 @@ export function reviewInNvim(
 
     return { result: parsed, proposedModified, acceptedContent };
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      console.error(`[nvim-approve] Failed to clean up temp dir: ${dir}`);
+    }
   }
 }

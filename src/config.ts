@@ -34,7 +34,8 @@ export function loadConfig(): Config {
           ? parsed.editor
           : DEFAULT_CONFIG.editor,
     };
-  } catch {
+  } catch (err) {
+    console.error("[nvim-approve] Failed to load config, using defaults:", err);
     return { ...DEFAULT_CONFIG };
   }
 }

@@ -53,8 +53,8 @@ describe("compactReplacement", () => {
     const accepted = "import a\nimport b\nimport d\n";
     const edits = compactReplacement(original, accepted);
     expect(edits).toHaveLength(1);
-    expect(edits[0].oldText).toBe("import c\n");
-    expect(edits[0].newText).toBe("import d\n");
+    expect(edits[0]!.oldText).toBe("import c\n");
+    expect(edits[0]!.newText).toBe("import d\n");
   });
 
   it("falls back to full replacement when change is not unique", () => {
@@ -62,8 +62,8 @@ describe("compactReplacement", () => {
     const accepted = "dup\nDUP\n";
     const edits = compactReplacement(original, accepted);
     expect(edits).toHaveLength(1);
-    expect(edits[0].oldText).toBe(original);
-    expect(edits[0].newText).toBe(accepted);
+    expect(edits[0]!.oldText).toBe(original);
+    expect(edits[0]!.newText).toBe(accepted);
   });
 
   it("handles single-line additions", () => {
@@ -71,7 +71,7 @@ describe("compactReplacement", () => {
     const accepted = "hello\nworld\n";
     const edits = compactReplacement(original, accepted);
     expect(edits).toHaveLength(1);
-    expect(edits[0].newText).toContain("world");
+    expect(edits[0]!.newText).toContain("world");
   });
 });
 
