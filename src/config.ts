@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, mkdirSync, renameSync } from "node:fs";
 import { dirname } from "node:path";
 import { homedir } from "node:os";
 import { writeFile } from "node:fs/promises";
@@ -40,6 +40,11 @@ export function loadConfig(): Config {
 }
 
 export async function saveConfig(config: Config): Promise<void> {
-  mkdirSync(dirname(CONFIG_PATH), { recursive: true });
-  await writeFile(CONFIG_PATH, JSON.stringify(config, null, 2) + "\n", "utf8");
+  const dir = dirname(CONFIG_PATH);
+  mkdirSync(dir, { recursive: true });
+  const data = JSON.stringify(config, null, 2) + "\n";
+  // Atomic-ish: write to temp then rename (best-effort on the same fs)
+  const tmpPath = `${CONFIG_PATH}.tmp`;
+  await writeFile(tmpPath, data, "utf8");
+  renameSync(tmpPath, CONFIG_PATH);
 }

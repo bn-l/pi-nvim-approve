@@ -4,7 +4,7 @@ import { reviewInNvim } from "./nvim.js";
 import { registerSettingsCommand } from "./settings.js";
 import { compactReplacement, computeProposed } from "./tools.js";
 import type { Edit } from "./types.js";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 /** Strip leading @ from paths (Pi's edit tool sometimes prepends this). */
@@ -15,8 +15,10 @@ function cleanPath(path: string): string {
 async function readText(path: string): Promise<string> {
   try {
     return readFileSync(path, "utf8");
-  } catch {
-    return "";
+  } catch (err: any) {
+    // ENOENT = new file — return empty, let diff show it
+    if (err?.code === "ENOENT") return "";
+    throw err;
   }
 }
 
@@ -24,14 +26,14 @@ export default function (pi: ExtensionAPI) {
   // Skip in sub-agent children
   if (process.env.PI_SUBAGENT_CHILD === "1") return;
 
-  let config = loadConfig();
-
   // ── Slash command ──────────────────────────────────────
   registerSettingsCommand(pi);
 
   // ── Tool call interception ─────────────────────────────
   pi.on("tool_call", async (event, ctx: ExtensionContext) => {
-    if (config.autoApprove) return undefined;
+    // Re-read config on every tool call so settings changes take effect
+    const currentConfig = loadConfig();
+    if (currentConfig.autoApprove) return undefined;
     if (event.toolName !== "edit" && event.toolName !== "write") return undefined;
 
     const input = event.input as Record<string, unknown>;
@@ -61,18 +63,9 @@ export default function (pi: ExtensionAPI) {
       return undefined;
     }
 
-    // Skip review for very large files
-    if (proposed.length > 1_000_000) {
-      ctx.ui.notify(
-        `${displayPath}: file too large for diff review (>1MB), auto-approving`,
-        "warning",
-      );
-      return undefined;
-    }
-
     // ── Open nvim for review ───────────────────────────
     const { result, acceptedContent } = reviewInNvim(
-      config,
+      currentConfig,
       ctx.cwd,
       original,
       proposed,
@@ -110,13 +103,23 @@ export default function (pi: ExtensionAPI) {
       if (event.toolName === "write") {
         input.content = acceptedContent;
       } else if (acceptedContent !== proposed) {
+        // Reviewer modified the proposed content — replace tool edits
+        // with compacted diff of accepted vs original.
+        // But if they reverted to original, kill the edit entirely.
+        if (acceptedContent === original) {
+          return { block: true, reason: `nvim-approve: change reverted — no edits to apply for ${displayPath}` };
+        }
         try {
           const replacement = compactReplacement(original, acceptedContent);
           if (replacement.length > 0) {
             input.edits = replacement;
+          } else {
+            // compactReplacement failed — use full file replacement
+            input.edits = [{ oldText: original, newText: acceptedContent }];
           }
         } catch {
-          // If compaction fails, keep original edits
+          // If compaction throws, use full file replacement
+          input.edits = [{ oldText: original, newText: acceptedContent }];
         }
       }
 

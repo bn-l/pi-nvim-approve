@@ -25,7 +25,13 @@ export function tempName(prefix: string, displayPath: string): string {
 
 /** Escape a string for safe inclusion in a Lua string literal. */
 function luaString(value: string): string {
-  return `'${value.replace(/'/g, "\\'").replace(/\n/g, "\\n")}'`;
+  return `'${value
+    .replace(/\\/g, "\\\\")
+    .replace(/'/g, "\\'")
+    .replace(/\n/g, "\\n")
+    .replace(/\r/g, "\\r")
+    .replace(/\t/g, "\\t")
+    .replace(/\x00/g, "")}'`;
 }
 
 /**
@@ -160,8 +166,16 @@ vim.api.nvim_create_autocmd("VimLeavePre", {
   callback = function()
     -- If result file already exists, user used keymap — nothing to do
     if vim.fn.filereadable(result_file) == 1 then return end
-    -- Did user modify the proposed buffer?
+    -- Did user modify the proposed buffer? Save it first so changes aren't lost.
     if proposed_was_modified() then
+      local proposed_buf = vim.fn.bufnr(proposed_file)
+      if proposed_buf > 0 then
+        vim.api.nvim_set_option_value("readonly", false, { buf = proposed_buf })
+        vim.api.nvim_set_option_value("modifiable", true, { buf = proposed_buf })
+        vim.api.nvim_buf_call(proposed_buf, function()
+          vim.cmd("silent noautocmd write!")
+        end)
+      end
       write_result("approve", "")
     else
       local comments = read_comments()
@@ -280,7 +294,15 @@ export function reviewInNvim(
     }
 
     // Non-zero exit without result file = explicit cancel (cq!)
+    // OR spawn failure (ENOENT, crash, etc.)
     if (result.status !== 0 && !existsSync(resultFile)) {
+      if (result.error) {
+        // Editor not found, crashed, or failed to launch
+        throw new Error(
+          `Failed to launch editor (${cmd}): ${result.error.message}. ` +
+          `Install nvim or set editor in /nvim-approve settings.`
+        );
+      }
       return { result: null, proposedModified: false, acceptedContent: proposedContent };
     }
 

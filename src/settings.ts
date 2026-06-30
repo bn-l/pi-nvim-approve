@@ -4,10 +4,6 @@ import { Container, type SettingItem, SettingsList, Spacer, Text } from "@earend
 import { loadConfig, saveConfig, getConfigPath } from "./config.js";
 import type { Config } from "./types.js";
 
-function getSettingsTheme(): ReturnType<typeof getSettingsListTheme> {
-  return getSettingsListTheme();
-}
-
 export function registerSettingsCommand(pi: ExtensionAPI) {
   pi.registerCommand("nvim-approve", {
     description: "Configure nvim-approve settings (auto-approve, editor)",
