@@ -24,7 +24,10 @@ export function tempName(prefix: string, displayPath: string): string {
   const base = basename(displayPath) || "file";
   const ext = extname(base);
   const stem = ext ? base.slice(0, -ext.length) : base;
-  return `${prefix}-${stem}${ext || ".txt"}`;
+  // Truncate stem to avoid filesystem name length issues
+  const maxLen = 80;
+  const safe = stem.length > maxLen ? stem.slice(0, maxLen) : stem;
+  return `${prefix}-${safe}${ext || ".txt"}`;
 }
 
 /** Escape a string for safe inclusion in a Lua string literal. */
@@ -65,13 +68,16 @@ vim.opt.shortmess:append("I")
 
 -- Try codediff.nvim first, fall back to built-in vim.diff
 local ok, codediff = pcall(require, "codediff")
+local diff_ok = false
 if ok then
-  codediff.open(original_file, proposed_file, {
+  local status, _ = pcall(codediff.open, original_file, proposed_file, {
     layout = "auto",
     original_readonly = true,
     modified_readonly = false,
   })
-else
+  if status then diff_ok = true end
+end
+if not diff_ok then
   -- Fallback: plain diff mode
   vim.cmd("edit " .. vim.fn.fnameescape(original_file))
   vim.cmd("diffthis")
@@ -99,45 +105,12 @@ local function write_result(action, comment_text)
   end
 end
 
--- Approve: save proposed buffer, mark approved, quit
-local function approve()
-  local proposed_buf = vim.fn.bufnr(proposed_file)
-  if proposed_buf > 0 then
-    vim.api.nvim_set_option_value("readonly", false, { buf = proposed_buf })
-    vim.api.nvim_set_option_value("modifiable", true, { buf = proposed_buf })
-    vim.api.nvim_buf_call(proposed_buf, function()
-      vim.cmd("silent noautocmd write!")
-    end)
-  end
-  write_result("approve", "")
-  vim.cmd("qa!")
-end
-
--- Cancel: no marker, quit with error
-local function cancel()
-  vim.cmd("cquit!")
-end
-
 -- Read comments from the comments buffer
 local function read_comments()
   local buf = vim.fn.bufnr(comments_file)
   if buf <= 0 then return "" end
   local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
   return table.concat(lines, "\\n"):match("^%s*(.-)%s*$") or ""
-end
-
--- Approve with rethink: save proposed, include comments for agent feedback
-local function approve_with_comments()
-  local proposed_buf = vim.fn.bufnr(proposed_file)
-  if proposed_buf > 0 then
-    vim.api.nvim_set_option_value("readonly", false, { buf = proposed_buf })
-    vim.api.nvim_set_option_value("modifiable", true, { buf = proposed_buf })
-    vim.api.nvim_buf_call(proposed_buf, function()
-      vim.cmd("silent noautocmd write!")
-    end)
-  end
-  write_result("comment", read_comments())
-  vim.cmd("qa!")
 end
 
 -- Check if proposed buffer was modified by user
@@ -147,48 +120,88 @@ local function proposed_was_modified()
   return vim.api.nvim_get_option_value("modified", { buf = buf })
 end
 
+-- Save proposed buffer (make writable first)
+local function save_proposed()
+  local buf = vim.fn.bufnr(proposed_file)
+  if buf <= 0 then return end
+  vim.api.nvim_set_option_value("readonly", false, { buf = buf })
+  vim.api.nvim_set_option_value("modifiable", true, { buf = buf })
+  vim.api.nvim_buf_call(buf, function()
+    vim.cmd("silent noautocmd write!")
+  end)
+end
+
+-- Approve: save proposed buffer, write approve result, quit
+local function approve()
+  save_proposed()
+  write_result("approve", "")
+  vim.cmd("qa!")
+end
+
+-- Approve with comments (rethink): save proposed, include feedback
+local function approve_with_comments()
+  save_proposed()
+  write_result("comment", read_comments())
+  vim.cmd("qa!")
+end
+
+-- Cancel: exit non-zero (cq!), VimLeavePre will NOT write reject since it
+-- checks filereadable first — but cquit exits immediately, skipping VimLeavePre
+local function cancel()
+  vim.cmd("cquit!")
+end
+
+-- Smart approve: if comments are non-empty, use approve_with_comments.
+-- Otherwise plain approve.
+local function smart_approve()
+  local comments = read_comments()
+  if #comments > 0 then
+    approve_with_comments()
+  else
+    approve()
+  end
+end
+
 -- Keymaps (set in all buffers)
 local function setup_keymaps()
   local opts = { noremap = true, silent = true }
-  vim.keymap.set("n", "<Space>a", approve, opts)
-  vim.keymap.set("n", "ga", approve, opts)
+  -- Space+a / ga: smart approve (comments → rethink, else plain approve)
+  vim.keymap.set("n", "<Space>a", smart_approve, opts)
+  vim.keymap.set("n", "ga", smart_approve, opts)
+  -- Space+q / gq: cancel
   vim.keymap.set("n", "<Space>q", cancel, opts)
   vim.keymap.set("n", "gq", cancel, opts)
+  -- Space+c / gc: approve with comments (explicit rethink)
+  vim.keymap.set("n", "<Space>c", approve_with_comments, opts)
+  vim.keymap.set("n", "gc", approve_with_comments, opts)
   -- Auto-approve on :w / :x in proposed buffer
-  vim.api.nvim_create_autocmd("BufWritePost", {
-    pattern = vim.fn.fnameescape(proposed_file),
-    callback = function()
-      write_result("approve", "")
-      vim.cmd("qa!")
-    end,
-  })
+  local proposed_buf = vim.fn.bufnr(proposed_file)
+  if proposed_buf > 0 then
+    vim.api.nvim_create_autocmd("BufWritePost", {
+      buffer = proposed_buf,
+      callback = function()
+        write_result("approve", "")
+        vim.cmd("qa!")
+      end,
+    })
+  end
 end
 
--- On leaving, if user didn't explicitly approve or cancel with keymaps,
--- interpret based on state
+-- On leaving, if user didn't explicitly use a keymap, interpret based on state
 vim.api.nvim_create_autocmd("VimLeavePre", {
   callback = function()
     -- If result file already exists, user used keymap — nothing to do
     if vim.fn.filereadable(result_file) == 1 then return end
     -- Did user modify the proposed buffer? Save it first so changes aren't lost.
     if proposed_was_modified() then
-      local proposed_buf = vim.fn.bufnr(proposed_file)
-      if proposed_buf > 0 then
-        vim.api.nvim_set_option_value("readonly", false, { buf = proposed_buf })
-        vim.api.nvim_set_option_value("modifiable", true, { buf = proposed_buf })
-        vim.api.nvim_buf_call(proposed_buf, function()
-          vim.cmd("silent noautocmd write!")
-        end)
-      end
+      save_proposed()
       write_result("approve", "")
     else
       local comments = read_comments()
       if #comments > 0 then
         write_result("comment", comments)
       else
-        -- Neither modified proposed nor wrote comments = reject (cquit so
-        -- we exit non-zero, letting the extension distinguish from approve)
-        -- Result file is still written so extension gets the intent
+        -- Neither modified proposed nor wrote comments = reject
         write_result("reject", "")
       end
     end
@@ -199,7 +212,7 @@ vim.api.nvim_create_autocmd("VimLeavePre", {
 vim.opt.laststatus = 2
 vim.cmd([[
   function! s:ApproveStatus()
-    return "%#DiffAdd#" .. " ga/Sp+a approve " .. "%#Normal#" .. " gq/Sp+q cancel"
+    return "%#DiffAdd#" .. " ga/Sp+a approve " .. "%#Normal#" .. " gc/Sp+c rethink " .. "%#DiffDelete#" .. " gq/Sp+q cancel"
   endfunction
   augroup PiNvimApproveStatus
     autocmd!
@@ -213,7 +226,7 @@ setup_keymaps()
 
 /**
  * Parse the result JSON written by nvim's Lua runtime.
- * Returns null if the file is missing, malformed, or token mismatch.
+ * Returns null if the file is missing, malformed, token mismatch, or unknown action.
  */
 export function parseResult(
   resultFile: string,
@@ -226,8 +239,9 @@ export function parseResult(
       console.error("[nvim-approve] Empty result file");
       return null;
     }
-    const parsed = JSON.parse(raw) as ReviewResult;
-    if (parsed.token !== token) {
+    const parsed = JSON.parse(raw);
+    // Validate shape rigorously — don't trust the JSON structure
+    if (typeof parsed.token !== "string" || parsed.token !== token) {
       console.error("[nvim-approve] Token mismatch in result file");
       return null;
     }
@@ -235,7 +249,14 @@ export function parseResult(
       console.error(`[nvim-approve] Unknown action: ${parsed.action}`);
       return null;
     }
-    return parsed;
+    // Ensure commentText is always a string
+    const commentText =
+      typeof parsed.commentText === "string" ? parsed.commentText : "";
+    return {
+      token: parsed.token,
+      action: parsed.action as ReviewResult["action"],
+      commentText,
+    };
   } catch (err) {
     console.error("[nvim-approve] Failed to parse result file:", err);
     return null;
@@ -245,6 +266,8 @@ export function parseResult(
 /**
  * Spawn nvim with terminal takeover (stdio: inherit).
  * Returns the ReviewResult, or null if canceled/errored.
+ *
+ * NOTE: Caller is responsible for stopping/starting the TUI around this call.
  */
 export function reviewInNvim(
   config: Config,
@@ -252,7 +275,11 @@ export function reviewInNvim(
   originalContent: string,
   proposedContent: string,
   displayPath: string,
-): { result: ReviewResult | null; proposedModified: boolean; acceptedContent: string } {
+): {
+  result: ReviewResult | null;
+  proposedModified: boolean;
+  acceptedContent: string;
+} {
   const dir = mkdtempSync(join(tmpdir(), "pi-approve-"));
   const token = randomUUID();
 
@@ -261,7 +288,6 @@ export function reviewInNvim(
   const commentsFile = join(dir, "comments.md");
   const resultFile = join(dir, "result.json");
 
-  // Snapshot proposed content before nvim touches it
   writeFileSync(originalFile, originalContent, "utf8");
   writeFileSync(proposedFile, proposedContent, "utf8");
   writeFileSync(commentsFile, "", "utf8");
@@ -275,7 +301,6 @@ export function reviewInNvim(
     displayPath,
   });
 
-  // Write the Lua runtime as a vimscript wrapper that sources it
   const runtimePath = join(dir, "init.lua");
   writeFileSync(runtimePath, luaRuntime, "utf8");
 
@@ -285,18 +310,29 @@ export function reviewInNvim(
       console.error(`[nvim-approve] Invalid editor command: "${config.editor}"`);
       throw new Error(
         `Invalid editor command "${config.editor}". ` +
-        `Set a valid editor in /nvim-approve settings.`
+          `Set a valid editor in /nvim-approve settings.`,
       );
     }
     const spawnArgs: string[] = [...args, "-u", runtimePath, originalFile];
 
-    // Handle tmux if running inside tmux
+    // Handle tmux zoom: check current state before toggling
+    let wasZoomed = false;
     if (process.env.TMUX && process.env.TMUX_PANE && cmd !== "tmux") {
-      try {
+      const check = spawnSync("tmux", [
+        "display-message",
+        "-p",
+        "-t",
+        process.env.TMUX_PANE,
+        "#{window_zoomed_flag}",
+      ], { stdio: "pipe" });
+      if (check.status === 0 && check.stdout.toString().trim() === "1") {
+        wasZoomed = true;
+      } else {
+        // Not zoomed — zoom in
         spawnSync("tmux", ["resize-pane", "-Z", "-t", process.env.TMUX_PANE], {
           stdio: "ignore",
         });
-      } catch { /* ignore */ }
+      }
     }
 
     const result = spawnSync(cmd, spawnArgs, {
@@ -305,33 +341,37 @@ export function reviewInNvim(
       env: { ...process.env, PI_NVIM_APPROVE_TOKEN: token },
     });
 
-    // Restore tmux zoom if needed
-    if (process.env.TMUX && process.env.TMUX_PANE && cmd !== "tmux") {
-      try {
-        spawnSync("tmux", ["resize-pane", "-Z", "-t", process.env.TMUX_PANE], {
-          stdio: "ignore",
-        });
-      } catch { /* ignore */ }
+    // Restore tmux zoom if we changed it
+    if (
+      process.env.TMUX &&
+      process.env.TMUX_PANE &&
+      cmd !== "tmux" &&
+      !wasZoomed
+    ) {
+      spawnSync("tmux", ["resize-pane", "-Z", "-t", process.env.TMUX_PANE], {
+        stdio: "ignore",
+      });
     }
 
-    // Non-zero exit without result file = explicit cancel (cq!)
-    // OR spawn failure (ENOENT, crash, etc.)
     if (result.status !== 0 && !existsSync(resultFile)) {
       if (result.error) {
         const msg = `[nvim-approve] Editor spawn failed (${cmd}): ${result.error.message}`;
         console.error(msg);
         throw new Error(
           `Failed to launch editor (${cmd}): ${result.error.message}. ` +
-          `Install nvim or set editor in /nvim-approve settings.`
+            `Install nvim or set editor in /nvim-approve settings.`,
         );
       }
       console.error(`[nvim-approve] Editor exited ${result.status} with no result file`);
-      return { result: null, proposedModified: false, acceptedContent: proposedContent };
+      return {
+        result: null,
+        proposedModified: false,
+        acceptedContent: proposedContent,
+      };
     }
 
     const parsed = parseResult(resultFile, token);
 
-  // Check if proposed file was actually modified by user, and capture accepted content
     let proposedModified = false;
     let acceptedContent = proposedContent;
     if (parsed?.action === "approve" || parsed?.action === "comment") {
@@ -339,7 +379,9 @@ export function reviewInNvim(
         const onDisk = readFileSync(proposedFile, "utf8");
         proposedModified = onDisk !== proposedContent;
         acceptedContent = onDisk;
-      } catch { /* ignore */ }
+      } catch {
+        // File vanished — keep original proposed content
+      }
     }
 
     return { result: parsed, proposedModified, acceptedContent };

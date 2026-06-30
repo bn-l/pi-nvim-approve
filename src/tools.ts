@@ -13,41 +13,46 @@ export function normalizeToLF(text: string): string {
 /** Normalize typographic characters for fuzzy matching. */
 export function normalizeForFuzzyMatch(text: string): string {
   return text
-    .replace(/[\u2018\u2019\u201B\u2032]/g, "'") // single quotes
-    .replace(/[\u201C\u201D\u201F\u2033]/g, '"') // double quotes
-    .replace(/[\u2013\u2014\u2015]/g, "-") // en/em/horizontal dash
-    .replace(/\u00A0/g, " ") // no-break space
-    .replace(/[ \t]+$/gm, ""); // trailing whitespace per line
+    .replace(/[\u2018\u2019\u201B\u2032]/g, "'")
+    .replace(/[\u201C\u201D\u201F\u2033]/g, '"')
+    .replace(/[\u2013\u2014\u2015]/g, "-")
+    .replace(/\u00A0/g, " ");
 }
 
 /**
- * Apply edits in-memory to produce proposed content.
- * Mirrors Pi's built-in edit tool logic:
- * - Strips BOM, normalizes CRLF before matching
- * - Falls back to fuzzy matching for typographic quotes / dashes
- * - Validates uniqueness of each oldText match
+ * Apply edits to produce proposed content.
+ *
+ * Strategy: normalize the original (BOM + line endings), then match every
+ * edit.oldText against the original (not sequentially).  This mirrors Pi's
+ * built-in edit tool: all oldText values are matched against the original
+ * buffer, edits are checked for overlaps, and the result is applied in one
+ * pass.
  */
 export function applyEdits(original: string, edits: Edit[]): string {
-  // Normalize input – Pi's edit tool normalizes the file before matching
-  const working = stripBom(normalizeToLF(original));
-  let result = working;
+  const base = stripBom(normalizeToLF(original));
+  // Normalize edit fields too (CRLF in oldText/newText would silently mismatch)
+  const normalized = edits.map((e) => ({
+    oldText: normalizeToLF(e.oldText),
+    newText: normalizeToLF(e.newText),
+  }));
 
-  for (const edit of edits) {
+  // Build a reverse-sorted list of replacement positions (apply back-to-front)
+  const replacements: Array<{ index: number; length: number; newText: string }> = [];
+
+  for (const edit of normalized) {
     if (!edit.oldText) {
       throw new Error("oldText must not be empty.");
     }
 
-    let idx = result.indexOf(edit.oldText);
+    let idx = base.indexOf(edit.oldText);
     let matchLength = edit.oldText.length;
 
     if (idx === -1) {
       // Try fuzzy match with normalized typographic characters
       const fuzzyOld = normalizeForFuzzyMatch(edit.oldText);
-      const fuzzyResult = normalizeForFuzzyMatch(result);
-      idx = fuzzyResult.indexOf(fuzzyOld);
+      const fuzzyBase = normalizeForFuzzyMatch(base);
+      idx = fuzzyBase.indexOf(fuzzyOld);
       if (idx !== -1) {
-        // Extract the actual matched text from the result at the fuzzy position
-        // (the fuzzy position maps 1:1 since normalization preserves character count)
         matchLength = fuzzyOld.length;
       }
     }
@@ -56,82 +61,105 @@ export function applyEdits(original: string, edits: Edit[]): string {
       throw new Error("oldText not found in file.");
     }
 
-    // Replace the actual text at idx (may differ from edit.oldText if fuzzy match)
-    const actualMatch = result.slice(idx, idx + matchLength);
-
-    // Check uniqueness of the actual matched text in the result
-    // Use the actual matched text (which is what's actually in the buffer)
-    const nextIdx = result.indexOf(actualMatch, idx + matchLength);
-    if (nextIdx !== -1) {
+    // Check uniqueness: count occurrences in the fuzzy-normalized space
+    const fuzzyBase = normalizeForFuzzyMatch(base);
+    const fuzzyOld = normalizeForFuzzyMatch(edit.oldText);
+    let count = 0;
+    let cursor = 0;
+    while (cursor < fuzzyBase.length) {
+      const nextIdx = fuzzyBase.indexOf(fuzzyOld, cursor);
+      if (nextIdx === -1) break;
+      count++;
+      cursor = nextIdx + 1;
+    }
+    if (count > 1) {
       throw new Error("oldText is not unique in file.");
     }
 
-    result = result.slice(0, idx) + edit.newText + result.slice(idx + matchLength);
+    replacements.push({ index: idx, length: matchLength, newText: edit.newText });
+  }
+
+  // Check for overlapping replacements
+  replacements.sort((a, b) => b.index - a.index);
+  for (let i = 1; i < replacements.length; i++) {
+    const prev = replacements[i - 1]!;
+    const curr = replacements[i]!;
+    if (curr.index + curr.length > prev.index) {
+      throw new Error("Edits overlap — cannot apply.");
+    }
+  }
+
+  // Apply in reverse order (back to front, so indices stay stable)
+  let result = base;
+  for (const r of replacements) {
+    result = result.slice(0, r.index) + r.newText + result.slice(r.index + r.length);
   }
   return result;
 }
 
 /**
- * After the user edits the proposed buffer in nvim, compact the change
- * back into the smallest possible set of edits relative to the original.
+ * Compact the change from original to accepted back into the smallest
+ * possible set of edits.
  */
 export function compactReplacement(
   original: string,
   accepted: string,
 ): Edit[] {
-  if (original === accepted) return [];
+  // Normalize both before compacting — never emit BOM/CRLF in oldText
+  const base = stripBom(normalizeToLF(original));
+  const target = stripBom(normalizeToLF(accepted));
+
+  if (base === target) return [];
 
   let start = 0;
   while (
-    start < original.length &&
-    start < accepted.length &&
-    original[start] === accepted[start]
+    start < base.length &&
+    start < target.length &&
+    base[start] === target[start]
   )
     start++;
 
-  let endOriginal = original.length;
-  let endAccepted = accepted.length;
+  let endOriginal = base.length;
+  let endAccepted = target.length;
   while (
     endOriginal > start &&
     endAccepted > start &&
-    original[endOriginal - 1] === accepted[endAccepted - 1]
+    base[endOriginal - 1] === target[endAccepted - 1]
   ) {
     endOriginal--;
     endAccepted--;
   }
 
   // Expand to whole-line boundaries
-  start = original.lastIndexOf("\n", Math.max(0, start - 1)) + 1;
+  start = base.lastIndexOf("\n", Math.max(0, start - 1)) + 1;
 
-  const originalLineEnd = original.indexOf("\n", endOriginal);
-  const acceptedLineEnd = accepted.indexOf("\n", endAccepted);
+  const originalLineEnd = base.indexOf("\n", endOriginal);
+  const acceptedLineEnd = target.indexOf("\n", endAccepted);
   endOriginal =
-    originalLineEnd === -1 ? original.length : originalLineEnd + 1;
+    originalLineEnd === -1 ? base.length : originalLineEnd + 1;
   endAccepted =
-    acceptedLineEnd === -1 ? accepted.length : acceptedLineEnd + 1;
+    acceptedLineEnd === -1 ? target.length : acceptedLineEnd + 1;
 
-  const oldText = original.slice(start, endOriginal);
-  const newText = accepted.slice(start, endAccepted);
+  const oldText = base.slice(start, endOriginal);
+  const newText = target.slice(start, endAccepted);
 
-  // Verify uniqueness of oldText
-  const first = oldText ? original.indexOf(oldText) : -1;
+  // Verify uniqueness of oldText in the base
+  const first = oldText ? base.indexOf(oldText) : -1;
   const unique =
     oldText &&
     first !== -1 &&
-    original.indexOf(oldText, first + oldText.length) === -1;
+    base.indexOf(oldText, first + oldText.length) === -1;
 
   if (unique) {
     return [{ oldText, newText }];
   }
 
   // Fallback: full file replacement
-  return [{ oldText: original, newText: accepted }];
+  return [{ oldText: base, newText: target }];
 }
 
 /**
  * Compute the proposed content for a tool call.
- * For write: the proposed content is the input.content directly.
- * For edit: apply the edits array in-memory.
  */
 export function computeProposed(
   toolName: string,

@@ -4,25 +4,37 @@ import { reviewInNvim } from "./nvim.js";
 import { registerSettingsCommand } from "./settings.js";
 import { compactReplacement, computeProposed } from "./tools.js";
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
+import { homedir } from "node:os";
 
 /**
- * Normalize a path from a tool call to match Pi's conventions.
- * Strips the leading @ that Pi's edit tool prepends to relative paths,
- * and resolves against cwd.
+ * Normalize a tool-call path to match Pi's resolution conventions:
+ * - Strips leading @ prefix (Pi's relative-path marker)
+ * - Expands ~/ to $HOME
+ * - Handles file:// URIs
+ * - Resolves relative paths against cwd
  */
 function normalizePath(rawPath: string, cwd: string): string {
-  // Strip @ prefix — Pi prepends this for relative paths
-  const clean = rawPath.startsWith("@") ? rawPath.slice(1) : rawPath;
+  let clean = rawPath.startsWith("@") ? rawPath.slice(1) : rawPath;
+
+  // file:// URIs — extract the path component
+  if (clean.startsWith("file://")) {
+    clean = clean.slice("file://".length);
+  }
+
+  // Tilde expansion
+  if (clean.startsWith("~/") || clean === "~") {
+    clean = clean === "~" ? homedir() : resolve(homedir(), clean.slice(2));
+  }
+
   // Resolve relative to cwd, preserve absolute paths
-  return resolve(cwd, clean);
+  return isAbsolute(clean) ? clean : resolve(cwd, clean);
 }
 
 async function readText(path: string): Promise<string> {
   try {
     return readFileSync(path, "utf8");
   } catch (err: any) {
-    // ENOENT = new file — return empty, let diff show it
     if (err?.code === "ENOENT") {
       console.error(`[nvim-approve] New file: ${path}`);
       return "";
@@ -33,15 +45,11 @@ async function readText(path: string): Promise<string> {
 }
 
 export default function (pi: ExtensionAPI) {
-  // Skip in sub-agent children
   if (process.env.PI_SUBAGENT_CHILD === "1") return;
 
-  // ── Slash command ──────────────────────────────────────
   registerSettingsCommand(pi);
 
-  // ── Tool call interception ─────────────────────────────
   pi.on("tool_call", async (event, ctx: ExtensionContext) => {
-    // Re-read config on every tool call so settings changes take effect
     const currentConfig = loadConfig();
     if (currentConfig.autoApprove) return undefined;
     if (event.toolName !== "edit" && event.toolName !== "write") return undefined;
@@ -49,14 +57,12 @@ export default function (pi: ExtensionAPI) {
     const input = event.input as Record<string, unknown>;
     if (typeof input.path !== "string") return undefined;
 
+    // Only take over the terminal in TUI mode — RPC/sub-agent would hang
+    if (ctx.mode !== "tui") return undefined;
+
     const displayPath = normalizePath(input.path, ctx.cwd);
-
-    // Skip review in non-interactive modes
-    if (!ctx.hasUI) return undefined;
-
     const original = await readText(displayPath);
 
-    // Compute proposed content
     let proposed: string;
     try {
       proposed = computeProposed(event.toolName, input, original);
@@ -68,12 +74,8 @@ export default function (pi: ExtensionAPI) {
       };
     }
 
-    // Skip review if no actual changes
-    if (original === proposed) {
-      return undefined;
-    }
+    if (original === proposed) return undefined;
 
-    // ── Open nvim for review ───────────────────────────
     const { result, acceptedContent, proposedModified } = reviewInNvim(
       currentConfig,
       ctx.cwd,
@@ -82,27 +84,27 @@ export default function (pi: ExtensionAPI) {
       displayPath,
     );
 
-    // ── Interpret result ──────────────────────────────
+    // Handle result
 
-    // Explicit cancel (cq! → non-zero exit, no result file)
     if (result === null) {
       console.error(`[nvim-approve] Cancelled: ${displayPath}`);
       ctx.abort();
       return { block: true, reason: "nvim-approve: cancelled" };
     }
 
-    // Reject
     if (result.action === "reject") {
       console.error(`[nvim-approve] Rejected: ${displayPath}`);
+      ctx.abort();
       return {
         block: true,
         reason: `nvim-approve: change rejected for ${displayPath}`,
       };
     }
 
-    // Rethink (comment): agent gets feedback, should retry
     if (result.action === "comment") {
-      console.error(`[nvim-approve] Rethink requested for ${displayPath}: ${result.commentText.slice(0, 80)}`);
+      console.error(
+        `[nvim-approve] Rethink requested for ${displayPath}: ${result.commentText.slice(0, 80)}`,
+      );
       return {
         block: true,
         reason:
@@ -111,35 +113,39 @@ export default function (pi: ExtensionAPI) {
       };
     }
 
-    // Approve
     if (result.action === "approve") {
-      console.error(`[nvim-approve] Approved: ${displayPath}${proposedModified ? " (user-edited)" : ""}`);
+      console.error(
+        `[nvim-approve] Approved: ${displayPath}${proposedModified ? " (user-edited)" : ""}`,
+      );
+
       if (event.toolName === "write") {
         input.content = acceptedContent;
       } else if (acceptedContent !== proposed) {
-        // Reviewer modified the proposed content — replace tool edits
-        // with compacted diff of accepted vs original.
-        // But if they reverted to original, kill the edit entirely.
         if (acceptedContent === original) {
-          return { block: true, reason: `nvim-approve: change reverted — no edits to apply for ${displayPath}` };
+          return {
+            block: true,
+            reason: `nvim-approve: change reverted — no edits to apply for ${displayPath}`,
+          };
         }
         try {
           const replacement = compactReplacement(original, acceptedContent);
           if (replacement.length > 0) {
             input.edits = replacement;
           } else {
-            // compactReplacement failed — use full file replacement
-            console.error(`[nvim-approve] Compact failed — using full replacement for ${displayPath}`);
+            console.error(
+              `[nvim-approve] Compact failed — using full replacement for ${displayPath}`,
+            );
             input.edits = [{ oldText: original, newText: acceptedContent }];
           }
         } catch {
-          // If compaction throws, use full file replacement
-          console.error(`[nvim-approve] Compact threw — using full replacement for ${displayPath}`);
+          console.error(
+            `[nvim-approve] Compact threw — using full replacement for ${displayPath}`,
+          );
           input.edits = [{ oldText: original, newText: acceptedContent }];
         }
       }
 
-      return undefined; // Let tool proceed
+      return undefined;
     }
 
     return undefined;
