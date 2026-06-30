@@ -19,15 +19,32 @@ export function parseEditor(command: string): string[] {
   return parts.filter((p) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(p));
 }
 
+
+/** Truncate a string to at most maxBytes UTF-8 bytes, breaking at a code-point boundary. */
+function truncateToBytes(str: string, maxBytes: number): string {
+  const buf = Buffer.from(str, "utf8");
+  if (buf.length <= maxBytes) return str;
+  let end = maxBytes;
+  while (end > 0 && (buf[end]! & 0xc0) === 0x80) end--;
+  return buf.slice(0, end).toString("utf8");
+}
+
 /** Produce a safe temp filename with extension from the display path. */
 export function tempName(prefix: string, displayPath: string): string {
   const base = basename(displayPath) || "file";
   const ext = extname(base);
   const stem = ext ? base.slice(0, -ext.length) : base;
-  // Cap total basename by byte length to avoid filesystem component limits
+  // Cap total basename by byte length to avoid filesystem component limits.
+  // Most filesystems limit filename components to 255 bytes.
   const extSuffix = ext || ".txt";
-  const maxStemLen = 200 - (prefix.length + 1 + extSuffix.length);
-  const safe = stem.length > maxStemLen ? stem.slice(0, maxStemLen) : stem;
+  // Node.js: Buffer.byteLength counts UTF-8 bytes, .length counts code units
+  const prefixBytes = Buffer.byteLength(prefix, "utf8");
+  const suffixBytes = Buffer.byteLength(extSuffix, "utf8");
+  // Reserve space: prefix + separator + suffix = prefixBytes + 1 + suffixBytes
+  const maxStemBytes = 250 - (prefixBytes + 1 + suffixBytes);
+  const safe = Buffer.byteLength(stem, "utf8") > maxStemBytes
+    ? truncateToBytes(stem, maxStemBytes)
+    : stem;
   return `${prefix}-${safe}${extSuffix}`;
 }
 
