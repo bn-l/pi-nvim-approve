@@ -151,6 +151,27 @@ describeE2E("pi-nvim-approve e2e (mock nvim)", () => {
     expect(proposedModified).toBe(false);
   });
 
+  // ── approve with comments (rethink) ─────────────────
+
+  it("comment: user writes comments but doesn't edit proposed (pure rethink)", () => {
+    process.env.PI_NVIM_APPROVE_MOCK_MODE = "comment";
+
+    const { result, proposedModified, acceptedContent } = reviewInNvim(
+      { autoApprove: false, editor: mockNvimPath },
+      mockDir,
+      "original content\n",
+      "proposed content\n",
+      "test.ts",
+    );
+
+    expect(result).not.toBeNull();
+    expect(result!.action).toBe("comment");
+    expect(result!.commentText).toBe("Use async/await");
+    // Proposed file NOT edited, so acceptedContent should match original proposed
+    expect(proposedModified).toBe(false);
+    expect(acceptedContent).toBe("proposed content\n");
+  });
+
   // ── new file ──────────────────────────────────────────
 
   it("new file: handles empty original content", () => {
