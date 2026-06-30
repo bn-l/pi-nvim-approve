@@ -3,7 +3,6 @@ import { loadConfig } from "./config.js";
 import { reviewInNvim } from "./nvim.js";
 import { registerSettingsCommand } from "./settings.js";
 import { compactReplacement, computeProposed } from "./tools.js";
-import type { Edit } from "./types.js";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 

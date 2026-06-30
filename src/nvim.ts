@@ -35,7 +35,7 @@ function luaString(value: string): string {
     .replace(/\n/g, "\\n")
     .replace(/\r/g, "\\r")
     .replace(/\t/g, "\\t")
-    .replace(/\x00/g, "")}'`;
+    .replaceAll("\0", "")}'`;
 }
 
 /**

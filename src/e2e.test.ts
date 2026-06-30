@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { mkdirSync, writeFileSync, rmSync, chmodSync, mkdtempSync, readdirSync } from "node:fs";
+import { writeFileSync, rmSync, chmodSync, mkdtempSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { reviewInNvim } from "./nvim.js";
@@ -55,20 +55,20 @@ function createMockNvim(dir: string): string {
     "    echo 'nvim: command not found' >&2",
     "    exit 127 ;;",
     "  empty-result)",
-    "    printf '' > \"\$RESULT_FILE\"",
+    "    printf '' > \"$RESULT_FILE\"",
     "    exit 0 ;;",
     "  malformed-json)",
-    "    echo '{bad json!!!' > \"\$RESULT_FILE\"",
+    "    echo '{bad json!!!' > \"$RESULT_FILE\"",
     "    exit 0 ;;",
     "  bad-token)",
-    "    printf '{\"token\":\"wrong-token\",\"action\":\"approve\",\"commentText\":\"\"}' > \"\$RESULT_FILE\"",
+    "    printf '{\"token\":\"wrong-token\",\"action\":\"approve\",\"commentText\":\"\"}' > \"$RESULT_FILE\"",
     "    exit 0 ;;",
     "  wrong-action)",
-    "    printf '{\"token\":\"\$TOKEN\",\"action\":\"hack\",\"commentText\":\"\"}' > \"\$RESULT_FILE\"",
+    "    printf '{\"token\":\"$TOKEN\",\"action\":\"hack\",\"commentText\":\"\"}' > \"$RESULT_FILE\"",
     "    exit 0 ;;",
     "  very-long-path)",
     "    # just approve with a long path — tests handle the actual content",
-    "    printf '{\"token\":\"\$TOKEN\",\"action\":\"approve\",\"commentText\":\"\"}' > \"\$RESULT_FILE\"",
+    "    printf '{\"token\":\"$TOKEN\",\"action\":\"approve\",\"commentText\":\"\"}' > \"$RESULT_FILE\"",
     "    exit 0 ;;",
     "  *)",
     '    echo "Unknown mode: $MODE" >&2; exit 1 ;;',
