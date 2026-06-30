@@ -24,10 +24,11 @@ export function tempName(prefix: string, displayPath: string): string {
   const base = basename(displayPath) || "file";
   const ext = extname(base);
   const stem = ext ? base.slice(0, -ext.length) : base;
-  // Truncate stem to avoid filesystem name length issues
-  const maxLen = 80;
-  const safe = stem.length > maxLen ? stem.slice(0, maxLen) : stem;
-  return `${prefix}-${safe}${ext || ".txt"}`;
+  // Cap total basename by byte length to avoid filesystem component limits
+  const extSuffix = ext || ".txt";
+  const maxStemLen = 200 - (prefix.length + 1 + extSuffix.length);
+  const safe = stem.length > maxStemLen ? stem.slice(0, maxStemLen) : stem;
+  return `${prefix}-${safe}${extSuffix}`;
 }
 
 /** Escape a string for safe inclusion in a Lua string literal. */
@@ -145,9 +146,9 @@ local function approve_with_comments()
   vim.cmd("qa!")
 end
 
--- Cancel: exit non-zero (cq!), VimLeavePre will NOT write reject since it
--- checks filereadable first — but cquit exits immediately, skipping VimLeavePre
+-- Cancel: write cancel marker so VimLeavePre is a no-op, then quit
 local function cancel()
+  write_result("cancel", "")
   vim.cmd("cquit!")
 end
 

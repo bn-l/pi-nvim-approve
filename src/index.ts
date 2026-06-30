@@ -5,21 +5,26 @@ import { registerSettingsCommand } from "./settings.js";
 import { compactReplacement, computeProposed } from "./tools.js";
 import { readFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 
 /**
  * Normalize a tool-call path to match Pi's resolution conventions:
  * - Strips leading @ prefix (Pi's relative-path marker)
  * - Expands ~/ to $HOME
- * - Handles file:// URIs
+ * - Handles file:// URIs (with proper URL decoding)
  * - Resolves relative paths against cwd
  */
 function normalizePath(rawPath: string, cwd: string): string {
   let clean = rawPath.startsWith("@") ? rawPath.slice(1) : rawPath;
 
-  // file:// URIs — extract the path component
+  // file:// URIs — use proper URL-to-path conversion
   if (clean.startsWith("file://")) {
-    clean = clean.slice("file://".length);
+    try {
+      clean = fileURLToPath(clean);
+    } catch {
+      clean = clean.slice("file://".length);
+    }
   }
 
   // Tilde expansion
@@ -27,7 +32,6 @@ function normalizePath(rawPath: string, cwd: string): string {
     clean = clean === "~" ? homedir() : resolve(homedir(), clean.slice(2));
   }
 
-  // Resolve relative to cwd, preserve absolute paths
   return isAbsolute(clean) ? clean : resolve(cwd, clean);
 }
 
@@ -57,7 +61,7 @@ export default function (pi: ExtensionAPI) {
     const input = event.input as Record<string, unknown>;
     if (typeof input.path !== "string") return undefined;
 
-    // Only take over the terminal in TUI mode — RPC/sub-agent would hang
+    // Only take over the terminal in TUI mode
     if (ctx.mode !== "tui") return undefined;
 
     const displayPath = normalizePath(input.path, ctx.cwd);
@@ -76,6 +80,8 @@ export default function (pi: ExtensionAPI) {
 
     if (original === proposed) return undefined;
 
+    // NOTE: TUI is not stopped before nvim — the SDK doesn't expose tui.stop().
+    // This is a known limitation; terminal takeover may cause visual artifacts.
     const { result, acceptedContent, proposedModified } = reviewInNvim(
       currentConfig,
       ctx.cwd,
@@ -83,8 +89,6 @@ export default function (pi: ExtensionAPI) {
       proposed,
       displayPath,
     );
-
-    // Handle result
 
     if (result === null) {
       console.error(`[nvim-approve] Cancelled: ${displayPath}`);

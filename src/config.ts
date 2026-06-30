@@ -17,21 +17,33 @@ const CONFIG_PATH = getConfigPath();
 
 const DEFAULT_CONFIG: Config = {
   autoApprove: false,
-  // Default to nvim — other editors won't work with the Lua runtime
   editor: "nvim",
 };
 
-/** Warn if the configured editor is clearly not Neovim-compatible. */
+/** Parse the first non-env-assignment token from an editor command. */
+function parseEditorCommand(editor: string): string {
+  const parts = editor
+    .match(/(?:[^\s"'=]+(?:=[^\s"']+)?|"[^"]*"|'[^']*')+/g)
+    ?.map((p) => p.replace(/^['"]|['"]$/g, "")) ?? [];
+  const cmdParts = parts.filter((p) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(p));
+  return cmdParts[0] ?? "";
+}
+
+/** Warn if the editor command is not Neovim-compatible. */
 function validateEditor(editor: string): string {
-  const lower = editor.toLowerCase();
-  // Strip env-var prefixes for checking
-  const cmd = lower.replace(/^[a-z_][a-z0-9_]*=.*?\s+/, "").trim();
-  if (cmd === "vim" || cmd === "nvim" || cmd.endsWith("/nvim") || cmd.endsWith("/vim")) {
-    // Fine — vim may lack Lua API but will get the fallback path
-  } else {
+  const cmd = parseEditorCommand(editor);
+  const basename = cmd.split("/").pop() ?? cmd;
+  const lower = basename.toLowerCase();
+
+  if (lower === "vim") {
+    console.error(
+      `[nvim-approve] Editor "${editor}" uses Vim, which cannot run ` +
+      `the Neovim Lua diff runtime. Set editor to "nvim" in settings.`,
+    );
+  } else if (lower !== "nvim") {
     console.error(
       `[nvim-approve] Editor "${editor}" may not support Neovim Lua. ` +
-      `The diff runtime requires Neovim. Set editor to "nvim" in /nvim-approve settings.`,
+      `Set editor to "nvim" in /nvim-approve settings.`,
     );
   }
   return editor;
@@ -67,7 +79,6 @@ export async function saveConfig(config: Config): Promise<void> {
   const dir = dirname(CONFIG_PATH);
   mkdirSync(dir, { recursive: true });
   const data = JSON.stringify(config, null, 2) + "\n";
-  // Atomic write with unique temp path to avoid concurrent-save races
   const tmpPath = `${CONFIG_PATH}.${randomUUID()}.tmp`;
   await writeFile(tmpPath, data, "utf8");
   renameSync(tmpPath, CONFIG_PATH);

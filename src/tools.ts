@@ -10,13 +10,15 @@ export function normalizeToLF(text: string): string {
   return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
 }
 
-/** Normalize typographic characters for fuzzy matching. */
+/** Normalize typographic characters and trailing whitespace for fuzzy matching. */
 export function normalizeForFuzzyMatch(text: string): string {
   return text
     .replace(/[\u2018\u2019\u201B\u2032]/g, "'")
     .replace(/[\u201C\u201D\u201F\u2033]/g, '"')
     .replace(/[\u2013\u2014\u2015]/g, "-")
-    .replace(/\u00A0/g, " ");
+    .replace(/\u00A0/g, " ")
+    .replace(/[ \t]+$/gm, "")
+    .replace(/\u00A0+$/gm, "");
 }
 
 /**
@@ -98,6 +100,25 @@ export function applyEdits(original: string, edits: Edit[]): string {
 }
 
 /**
+ * Count occurrences of a string in the fuzzy-normalized space.
+ * Returns 0 if the needle is empty.
+ */
+function fuzzyOccurrenceCount(base: string, needle: string): number {
+  if (!needle) return 0;
+  const fuzzyBase = normalizeForFuzzyMatch(base);
+  const fuzzyNeedle = normalizeForFuzzyMatch(needle);
+  let count = 0;
+  let cursor = 0;
+  while (cursor < fuzzyBase.length) {
+    const idx = fuzzyBase.indexOf(fuzzyNeedle, cursor);
+    if (idx === -1) break;
+    count++;
+    cursor = idx + 1;
+  }
+  return count;
+}
+
+/**
  * Compact the change from original to accepted back into the smallest
  * possible set of edits.
  */
@@ -110,6 +131,13 @@ export function compactReplacement(
   const target = stripBom(normalizeToLF(accepted));
 
   if (base === target) return [];
+
+  // Empty base: reviewer is editing a new file — can't produce edits,
+  // return the full accepted content as a "replace nothing" hint.
+  // Pi rejects empty oldText, so this is handled by the caller (write path).
+  if (!base) {
+    return [];
+  }
 
   let start = 0;
   while (
@@ -143,19 +171,18 @@ export function compactReplacement(
   const oldText = base.slice(start, endOriginal);
   const newText = target.slice(start, endAccepted);
 
-  // Verify uniqueness of oldText in the base
-  const first = oldText ? base.indexOf(oldText) : -1;
-  const unique =
-    oldText &&
-    first !== -1 &&
-    base.indexOf(oldText, first + oldText.length) === -1;
-
-  if (unique) {
+  // Verify fuzzy-uniqueness of oldText (Pi's real engine uses fuzzy matching)
+  if (oldText && fuzzyOccurrenceCount(base, oldText) === 1) {
     return [{ oldText, newText }];
   }
 
-  // Fallback: full file replacement
-  return [{ oldText: base, newText: target }];
+  // Fallback: full file replacement (only if it passes fuzzy uniqueness too)
+  if (fuzzyOccurrenceCount(base, base) === 1) {
+    return [{ oldText: base, newText: target }];
+  }
+
+  // Can't produce a safe edit — return empty (caller should handle gracefully)
+  return [];
 }
 
 /**
