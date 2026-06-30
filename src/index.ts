@@ -1,0 +1,128 @@
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { loadConfig } from "./config.js";
+import { reviewInNvim } from "./nvim.js";
+import { registerSettingsCommand } from "./settings.js";
+import { compactReplacement, computeProposed } from "./tools.js";
+import type { Edit } from "./types.js";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+/** Strip leading @ from paths (Pi's edit tool sometimes prepends this). */
+function cleanPath(path: string): string {
+  return path.startsWith("@") ? path.slice(1) : path;
+}
+
+async function readText(path: string): Promise<string> {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return "";
+  }
+}
+
+export default function (pi: ExtensionAPI) {
+  // Skip in sub-agent children
+  if (process.env.PI_SUBAGENT_CHILD === "1") return;
+
+  let config = loadConfig();
+
+  // ── Slash command ──────────────────────────────────────
+  registerSettingsCommand(pi);
+
+  // ── Tool call interception ─────────────────────────────
+  pi.on("tool_call", async (event, ctx: ExtensionContext) => {
+    if (config.autoApprove) return undefined;
+    if (event.toolName !== "edit" && event.toolName !== "write") return undefined;
+
+    const input = event.input as Record<string, unknown>;
+    if (typeof input.path !== "string") return undefined;
+
+    const displayPath = cleanPath(input.path);
+    const absPath = resolve(ctx.cwd, displayPath);
+
+    // Skip review in non-interactive modes
+    if (!ctx.hasUI) return undefined;
+
+    const original = await readText(absPath);
+
+    // Compute proposed content
+    let proposed: string;
+    try {
+      proposed = computeProposed(event.toolName, input, original);
+    } catch (error) {
+      return {
+        block: true,
+        reason: `nvim-approve: preview failed (${error instanceof Error ? error.message : String(error)})`,
+      };
+    }
+
+    // Skip review if no actual changes
+    if (original === proposed) {
+      return undefined;
+    }
+
+    // Skip review for very large files
+    if (proposed.length > 1_000_000) {
+      ctx.ui.notify(
+        `${displayPath}: file too large for diff review (>1MB), auto-approving`,
+        "warning",
+      );
+      return undefined;
+    }
+
+    // ── Open nvim for review ───────────────────────────
+    const { result, acceptedContent } = reviewInNvim(
+      config,
+      ctx.cwd,
+      original,
+      proposed,
+      displayPath,
+    );
+
+    // ── Interpret result ──────────────────────────────
+
+    // Explicit cancel (cq! → non-zero exit, no result file)
+    if (result === null) {
+      ctx.abort();
+      return { block: true, reason: "nvim-approve: cancelled" };
+    }
+
+    // Reject
+    if (result.action === "reject") {
+      return {
+        block: true,
+        reason: `nvim-approve: change rejected for ${displayPath}`,
+      };
+    }
+
+    // Rethink (comment): agent gets feedback, should retry
+    if (result.action === "comment") {
+      return {
+        block: true,
+        reason:
+          `nvim-approve: rethink requested for ${displayPath}\n\n` +
+          result.commentText,
+      };
+    }
+
+    // Approve
+    if (result.action === "approve") {
+      if (event.toolName === "write") {
+        input.content = acceptedContent;
+      } else if (acceptedContent !== proposed) {
+        try {
+          const replacement = compactReplacement(original, acceptedContent);
+          if (replacement.length > 0) {
+            input.edits = replacement;
+          }
+        } catch {
+          // If compaction fails, keep original edits
+        }
+      }
+
+      return undefined; // Let tool proceed
+    }
+
+    return undefined;
+  });
+}
