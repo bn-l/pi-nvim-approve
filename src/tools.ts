@@ -10,15 +10,16 @@ export function normalizeToLF(text: string): string {
   return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
 }
 
-/** Normalize typographic characters and trailing whitespace for fuzzy matching. */
+/** Normalize typographic characters for fuzzy matching. */
 export function normalizeForFuzzyMatch(text: string): string {
+  // NOTE: We intentionally do NOT strip trailing whitespace here.
+  // Doing so would misalign offsets between normalized and original text,
+  // corrupting previews when edits contain trailing spaces.
   return text
-    .replace(/[\u2018\u2019\u201B\u2032]/g, "'")
-    .replace(/[\u201C\u201D\u201F\u2033]/g, '"')
-    .replace(/[\u2013\u2014\u2015]/g, "-")
-    .replace(/\u00A0/g, " ")
-    .replace(/[ \t]+$/gm, "")
-    .replace(/\u00A0+$/gm, "");
+    .replace(/[‘’‛′]/g, "'")
+    .replace(/[“”‟″]/g, '"')
+    .replace(/[–—―]/g, "-")
+    .replace(/ /g, " ");
 }
 
 /**
