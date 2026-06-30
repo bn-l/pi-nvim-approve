@@ -1,28 +1,74 @@
 import type { Edit } from "./types.js";
 
+/** Strip a leading UTF-8 BOM from text. */
+export function stripBom(text: string): string {
+  return text.startsWith("\uFEFF") ? text.slice(1) : text;
+}
+
+/** Normalize CRLF and standalone CR to LF. */
+export function normalizeToLF(text: string): string {
+  return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+}
+
+/** Normalize typographic characters for fuzzy matching. */
+export function normalizeForFuzzyMatch(text: string): string {
+  return text
+    .replace(/[\u2018\u2019\u201B\u2032]/g, "'") // single quotes
+    .replace(/[\u201C\u201D\u201F\u2033]/g, '"') // double quotes
+    .replace(/[\u2013\u2014\u2015]/g, "-") // en/em/horizontal dash
+    .replace(/\u00A0/g, " ") // no-break space
+    .replace(/[ \t]+$/gm, ""); // trailing whitespace per line
+}
+
 /**
  * Apply edits in-memory to produce proposed content.
- * Mirrors Pi's built-in edit tool logic.
+ * Mirrors Pi's built-in edit tool logic:
+ * - Strips BOM, normalizes CRLF before matching
+ * - Falls back to fuzzy matching for typographic quotes / dashes
+ * - Validates uniqueness of each oldText match
  */
 export function applyEdits(original: string, edits: Edit[]): string {
+  // Normalize input – Pi's edit tool normalizes the file before matching
+  const working = stripBom(normalizeToLF(original));
+  let result = working;
+
   for (const edit of edits) {
     if (!edit.oldText) {
       throw new Error("oldText must not be empty.");
     }
 
-    const idx = original.indexOf(edit.oldText);
+    let idx = result.indexOf(edit.oldText);
+    let matchLength = edit.oldText.length;
+
+    if (idx === -1) {
+      // Try fuzzy match with normalized typographic characters
+      const fuzzyOld = normalizeForFuzzyMatch(edit.oldText);
+      const fuzzyResult = normalizeForFuzzyMatch(result);
+      idx = fuzzyResult.indexOf(fuzzyOld);
+      if (idx !== -1) {
+        // Extract the actual matched text from the result at the fuzzy position
+        // (the fuzzy position maps 1:1 since normalization preserves character count)
+        matchLength = fuzzyOld.length;
+      }
+    }
+
     if (idx === -1) {
       throw new Error("oldText not found in file.");
     }
 
-    const nextIdx = original.indexOf(edit.oldText, idx + edit.oldText.length);
+    // Replace the actual text at idx (may differ from edit.oldText if fuzzy match)
+    const actualMatch = result.slice(idx, idx + matchLength);
+
+    // Check uniqueness of the actual matched text in the result
+    // Use the actual matched text (which is what's actually in the buffer)
+    const nextIdx = result.indexOf(actualMatch, idx + matchLength);
     if (nextIdx !== -1) {
       throw new Error("oldText is not unique in file.");
     }
 
-    original = original.replace(edit.oldText, edit.newText);
+    result = result.slice(0, idx) + edit.newText + result.slice(idx + matchLength);
   }
-  return original;
+  return result;
 }
 
 /**

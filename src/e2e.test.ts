@@ -51,6 +51,25 @@ function createMockNvim(dir: string): string {
     '    printf "Use async/await" > "$COMMENTS_FILE"',
     '    printf \'{"token":"%s","action":"comment","commentText":"Use async/await"}\' "$TOKEN" > "$RESULT_FILE"',
     "    exit 0 ;;",
+    "  spawn-fail)",
+    "    echo 'nvim: command not found' >&2",
+    "    exit 127 ;;",
+    "  empty-result)",
+    "    printf '' > \"\$RESULT_FILE\"",
+    "    exit 0 ;;",
+    "  malformed-json)",
+    "    echo '{bad json!!!' > \"\$RESULT_FILE\"",
+    "    exit 0 ;;",
+    "  bad-token)",
+    "    printf '{\"token\":\"wrong-token\",\"action\":\"approve\",\"commentText\":\"\"}' > \"\$RESULT_FILE\"",
+    "    exit 0 ;;",
+    "  wrong-action)",
+    "    printf '{\"token\":\"\$TOKEN\",\"action\":\"hack\",\"commentText\":\"\"}' > \"\$RESULT_FILE\"",
+    "    exit 0 ;;",
+    "  very-long-path)",
+    "    # just approve with a long path — tests handle the actual content",
+    "    printf '{\"token\":\"\$TOKEN\",\"action\":\"approve\",\"commentText\":\"\"}' > \"\$RESULT_FILE\"",
+    "    exit 0 ;;",
     "  *)",
     '    echo "Unknown mode: $MODE" >&2; exit 1 ;;',
     "esac",
@@ -188,6 +207,111 @@ describeE2E("pi-nvim-approve e2e (mock nvim)", () => {
     expect(result).not.toBeNull();
     expect(result!.action).toBe("approve");
     expect(acceptedContent).toBe("new file content\n");
+  });
+
+  // ── failure: spawn failure (missing nvim) ────────────
+
+  it("spawn failure: throws error when editor binary not found", () => {
+    process.env.PI_NVIM_APPROVE_MOCK_MODE = "spawn-fail";
+
+    expect(() =>
+      reviewInNvim(
+        { autoApprove: false, editor: "/nonexistent/nvim" },
+        mockDir,
+        "original\n",
+        "proposed\n",
+        "test.ts",
+      ),
+    ).toThrow();
+  });
+
+  // ── failure: empty result file ────────────────────────
+
+  it("empty result: returns null when result file is empty", () => {
+    process.env.PI_NVIM_APPROVE_MOCK_MODE = "empty-result";
+
+    // Use a path that the mock can resolve (not /nonexistent/)
+    // The empty-result mock writes an empty file, so parseResult returns null
+    // But the mock still needs to find the runtime dir via -u flag
+    // This test uses the normal mock editor which handles it
+
+    const { result } = reviewInNvim(
+      { autoApprove: false, editor: mockNvimPath },
+      mockDir,
+      "original\n",
+      "proposed\n",
+      "test.ts",
+    );
+
+    // Empty result = parse returns null = cancelled
+    expect(result).toBeNull();
+  });
+
+  // ── failure: malformed JSON in result file ────────────
+
+  it("malformed JSON: returns null on unparseable result", () => {
+    process.env.PI_NVIM_APPROVE_MOCK_MODE = "malformed-json";
+
+    const { result } = reviewInNvim(
+      { autoApprove: false, editor: mockNvimPath },
+      mockDir,
+      "original\n",
+      "proposed\n",
+      "test.ts",
+    );
+
+    expect(result).toBeNull();
+  });
+
+  // ── failure: token mismatch in result ─────────────────
+
+  it("token mismatch: returns null when token doesn't match", () => {
+    process.env.PI_NVIM_APPROVE_MOCK_MODE = "bad-token";
+
+    const { result } = reviewInNvim(
+      { autoApprove: false, editor: mockNvimPath },
+      mockDir,
+      "original\n",
+      "proposed\n",
+      "test.ts",
+    );
+
+    expect(result).toBeNull();
+  });
+
+  // ── failure: invalid action in result ─────────────────
+
+  it("invalid action: returns null on unknown action value", () => {
+    process.env.PI_NVIM_APPROVE_MOCK_MODE = "wrong-action";
+
+    const { result } = reviewInNvim(
+      { autoApprove: false, editor: mockNvimPath },
+      mockDir,
+      "original\n",
+      "proposed\n",
+      "test.ts",
+    );
+
+    expect(result).toBeNull();
+  });
+
+  // ── failure: very long path ───────────────────────────
+
+  it("long path: handles deeply nested files via basename extraction", () => {
+    process.env.PI_NVIM_APPROVE_MOCK_MODE = "approve";
+
+    const longPath = "src/a/b/c/d/e/f/g/h/i/j/Component.tsx";
+    const { result, acceptedContent } = reviewInNvim(
+      { autoApprove: false, editor: mockNvimPath },
+      mockDir,
+      "",
+      "const X = 1;\n",
+      longPath,
+    );
+
+    expect(result).not.toBeNull();
+    expect(result!.action).toBe("approve");
+    expect(acceptedContent).toBe("const X = 1;\n");
   });
 
   // ── temp cleanup ──────────────────────────────────────

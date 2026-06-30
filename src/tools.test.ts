@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyEdits, compactReplacement, computeProposed } from "./tools.js";
+import { applyEdits, compactReplacement, computeProposed, normalizeForFuzzyMatch, normalizeToLF, stripBom } from "./tools.js";
 
 describe("applyEdits", () => {
   it("replaces a single unique oldText", () => {
@@ -106,5 +106,49 @@ describe("computeProposed", () => {
     expect(() => computeProposed("unknown", {}, "")).toThrow(
       "Unsupported tool: unknown",
     );
+  });
+});
+
+describe("stripBom", () => {
+  it("removes a leading UTF-8 BOM", () => {
+    expect(stripBom("\uFEFFexport const x = 1;")).toBe("export const x = 1;");
+  });
+
+  it("leaves text without BOM unchanged", () => {
+    expect(stripBom("export const x = 1;")).toBe("export const x = 1;");
+  });
+});
+
+describe("normalizeToLF", () => {
+  it("normalizes CRLF and CR to LF", () => {
+    expect(normalizeToLF("a\r\nb\rc\n")).toBe("a\nb\nc\n");
+  });
+});
+
+describe("normalizeForFuzzyMatch", () => {
+  it("normalizes typographic quotes and dashes", () => {
+    expect(normalizeForFuzzyMatch('"hi"\u2014there')).toBe('"hi"-there');
+  });
+});
+
+describe("applyEdits with BOM/CRLF/fuzzy", () => {
+  it("handles BOM in original content", () => {
+    const original = "\uFEFF" + "line1\nline2\n";
+    const result = applyEdits(original, [{ oldText: "line1", newText: "LINE1" }]);
+    expect(result).toBe("LINE1\nline2\n");
+  });
+
+  it("handles CRLF in original content", () => {
+    const original = "line1\r\nline2\r\n";
+    const result = applyEdits(original, [{ oldText: "line1", newText: "LINE1" }]);
+    expect(result).toBe("LINE1\nline2\n");
+  });
+
+  it("fuzzy-matches typographic quotes in oldText", () => {
+    const original = 'const title = "Hello";\n';
+    const result = applyEdits(original, [
+      { oldText: 'const title = \u201CHello\u201D;', newText: "done();" },
+    ]);
+    expect(result).toBe("done();\n");
   });
 });

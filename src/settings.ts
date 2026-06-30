@@ -1,6 +1,6 @@
 import { getSettingsListTheme } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { Container, type SettingItem, SettingsList, Spacer, Text } from "@earendil-works/pi-tui";
+import { Container, SettingsList, Spacer, Text } from "@earendil-works/pi-tui";
 import { loadConfig, saveConfig, getConfigPath } from "./config.js";
 import type { Config } from "./types.js";
 
@@ -11,7 +11,7 @@ export function registerSettingsCommand(pi: ExtensionAPI) {
       let config = loadConfig();
 
       await ctx.ui.custom((tui, theme, _kb, done) => {
-        const items: SettingItem[] = [
+        const items = [
           {
             id: "autoApprove",
             label: "Auto-approve",
@@ -46,8 +46,7 @@ export function registerSettingsCommand(pi: ExtensionAPI) {
         );
         container.addChild(new Spacer(1));
 
-        let settings: SettingsList;
-        // @ts-ignore - SDK type variance
+        let settings: any;
         settings = new SettingsList(
             items,
             Math.min(items.length + 2, 12),

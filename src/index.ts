@@ -7,9 +7,16 @@ import type { Edit } from "./types.js";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-/** Strip leading @ from paths (Pi's edit tool sometimes prepends this). */
-function cleanPath(path: string): string {
-  return path.startsWith("@") ? path.slice(1) : path;
+/**
+ * Normalize a path from a tool call to match Pi's conventions.
+ * Strips the leading @ that Pi's edit tool prepends to relative paths,
+ * and resolves against cwd.
+ */
+function normalizePath(rawPath: string, cwd: string): string {
+  // Strip @ prefix — Pi prepends this for relative paths
+  const clean = rawPath.startsWith("@") ? rawPath.slice(1) : rawPath;
+  // Resolve relative to cwd, preserve absolute paths
+  return resolve(cwd, clean);
 }
 
 async function readText(path: string): Promise<string> {
@@ -39,13 +46,12 @@ export default function (pi: ExtensionAPI) {
     const input = event.input as Record<string, unknown>;
     if (typeof input.path !== "string") return undefined;
 
-    const displayPath = cleanPath(input.path);
-    const absPath = resolve(ctx.cwd, displayPath);
+    const displayPath = normalizePath(input.path, ctx.cwd);
 
     // Skip review in non-interactive modes
     if (!ctx.hasUI) return undefined;
 
-    const original = await readText(absPath);
+    const original = await readText(displayPath);
 
     // Compute proposed content
     let proposed: string;

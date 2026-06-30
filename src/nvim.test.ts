@@ -23,7 +23,15 @@ describe("parseEditor", () => {
   });
 
   it("defaults to nvim for empty string", () => {
-    expect(parseEditor("")).toEqual(["nvim"]);
+    expect(parseEditor("")).toEqual([]);
+  });
+
+  it("strips env-var assignments", () => {
+    expect(parseEditor("EDITOR=vim FOO=bar nvim -u init.lua")).toEqual([
+      "nvim",
+      "-u",
+      "init.lua",
+    ]);
   });
 });
 

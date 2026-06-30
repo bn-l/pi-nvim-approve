@@ -6,13 +6,17 @@ import { randomUUID } from "node:crypto";
 import { basename, extname } from "node:path";
 import type { Config, ReviewResult } from "./types.js";
 
-/** Split a command string like 'nvim -u NONE' into [cmd, ...args]. */
+/**
+ * Split a command string like 'nvim -u NONE' or 'EDITOR=vim nvim' into [cmd, ...args].
+ * Filters out env-var assignments (KEY=value prefixes).
+ */
 export function parseEditor(command: string): string[] {
-  return (
+  const parts =
     command
-      .match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g)
-      ?.map((part) => part.replace(/^['"]|['"]$/g, "")) ?? ["nvim"]
-  );
+      .match(/(?:[^\s"'=]+(?:=[^\s"']+)?|"[^"]*"|'[^']*')+/g)
+      ?.map((part) => part.replace(/^['"]|['"]$/g, "")) ?? [];
+  // Filter out env-var assignments (contain = but aren't quoted)
+  return parts.filter((p) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(p));
 }
 
 /** Produce a safe temp filename with extension from the display path. */
