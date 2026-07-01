@@ -2,7 +2,15 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { loadConfig } from "./config.js";
 import { reviewInNvim } from "./nvim.js";
 import { registerSettingsCommand } from "./settings.js";
-import { compactReplacement, computeProposed } from "./tools.js";
+import {
+  buildHashlineReplacementPatch,
+  compactReplacement,
+  computeProposed,
+  extractHashlineMoveDestination,
+  extractHashlinePath,
+  normalizeToLF,
+  stripBom,
+} from "./tools.js";
 import { readFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -48,6 +56,36 @@ async function readText(path: string): Promise<string> {
   }
 }
 
+function toolSourcePath(toolName: string, input: Record<string, unknown>): string | undefined {
+  if (typeof input.path === "string") return input.path;
+  if (toolName === "edit" && typeof input.input === "string") {
+    return extractHashlinePath(input.input);
+  }
+  return undefined;
+}
+
+function reviewDisplayPath(
+  toolName: string,
+  input: Record<string, unknown>,
+  fallbackPath: string,
+  cwd: string,
+): string {
+  if (toolName !== "edit" || typeof input.input !== "string") return fallbackPath;
+
+  const destination = extractHashlineMoveDestination(input.input);
+  return destination ? normalizePath(destination, cwd) : fallbackPath;
+}
+
+function isRawHashlinePreview(
+  input: Record<string, unknown>,
+  proposed: string,
+): boolean {
+  return (
+    typeof input.input === "string" &&
+    proposed === stripBom(normalizeToLF(input.input))
+  );
+}
+
 export default function (pi: ExtensionAPI) {
   if (process.env.PI_SUBAGENT_CHILD === "1") return;
 
@@ -59,13 +97,25 @@ export default function (pi: ExtensionAPI) {
     if (event.toolName !== "edit" && event.toolName !== "write") return undefined;
 
     const input = event.input as Record<string, unknown>;
-    if (typeof input.path !== "string") return undefined;
 
     // Only take over the terminal in TUI mode
     if (ctx.mode !== "tui") return undefined;
 
-    const displayPath = normalizePath(input.path, ctx.cwd);
-    const original = await readText(displayPath);
+    let sourcePath: string;
+    try {
+      const rawPath = toolSourcePath(event.toolName, input);
+      if (!rawPath) return undefined;
+      sourcePath = normalizePath(rawPath, ctx.cwd);
+    } catch (error) {
+      console.error("[nvim-approve] Failed to parse tool path:", error);
+      return {
+        block: true,
+        reason: `nvim-approve: failed to parse tool path (${error instanceof Error ? error.message : String(error)})`,
+      };
+    }
+
+    const displayPath = reviewDisplayPath(event.toolName, input, sourcePath, ctx.cwd);
+    const original = await readText(sourcePath);
 
     let proposed: string;
     try {
@@ -130,6 +180,12 @@ export default function (pi: ExtensionAPI) {
             block: true,
             reason: `nvim-approve: change reverted — no edits to apply for ${displayPath}`,
           };
+        }
+        if (typeof input.input === "string") {
+          input.input = isRawHashlinePreview(input, proposed)
+            ? acceptedContent
+            : buildHashlineReplacementPatch(input.input, original, acceptedContent);
+          return undefined;
         }
         try {
           const replacement = compactReplacement(original, acceptedContent);

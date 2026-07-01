@@ -1,5 +1,16 @@
 import { describe, it, expect } from "vitest";
-import { applyEdits, compactReplacement, computeProposed, normalizeForFuzzyMatch, normalizeToLF, stripBom } from "./tools.js";
+import {
+  applyEdits,
+  applyHashlinePatch,
+  buildHashlineReplacementPatch,
+  compactReplacement,
+  computeProposed,
+  extractHashlineMoveDestination,
+  extractHashlinePath,
+  normalizeForFuzzyMatch,
+  normalizeToLF,
+  stripBom,
+} from "./tools.js";
 
 describe("applyEdits", () => {
   it("replaces a single unique oldText", () => {
@@ -130,6 +141,107 @@ describe("compactReplacement", () => {
   });
 });
 
+describe("hashline edit patches", () => {
+  it("extracts the source path from the hashline header", () => {
+    expect(extractHashlinePath("[@src/file.ts#ABCD]\nREM\n")).toBe(
+      "@src/file.ts",
+    );
+  });
+
+  it("extracts an MV destination path", () => {
+    expect(
+      extractHashlineMoveDestination("[src/old.ts#ABCD]\nMV file:///tmp/new.ts\n"),
+    ).toBe("file:///tmp/new.ts");
+  });
+
+  it("applies SWAP ranges", () => {
+    const result = applyHashlinePatch(
+      "old content\nkeep\n",
+      "[src/file.ts#ABCD]\nSWAP 1.=1:\n+new content\n",
+    );
+    expect(result).toBe("new content\nkeep\n");
+  });
+
+  it("applies DEL ranges", () => {
+    const result = applyHashlinePatch(
+      "one\ntwo\nthree\nfour\n",
+      "[src/file.ts#ABCD]\nDEL 2.=3\n",
+    );
+    expect(result).toBe("one\nfour\n");
+  });
+
+  it("applies insertion operations against original line anchors", () => {
+    const result = applyHashlinePatch(
+      "one\ntwo\n",
+      [
+        "[src/file.ts#ABCD]",
+        "INS.HEAD:",
+        "+zero",
+        "INS.PRE 2:",
+        "+before two",
+        "INS.POST 2:",
+        "+after two",
+        "INS.TAIL:",
+        "+tail",
+        "",
+      ].join("\n"),
+    );
+    expect(result).toBe("zero\none\nbefore two\ntwo\nafter two\ntail\n");
+  });
+
+  it("applies multiple operations without line-number drift", () => {
+    const result = applyHashlinePatch(
+      "one\ntwo\nthree\n",
+      [
+        "[src/file.ts#ABCD]",
+        "INS.POST 1:",
+        "+one-half",
+        "SWAP 3.=3:",
+        "+THREE",
+        "",
+      ].join("\n"),
+    );
+    expect(result).toBe("one\none-half\ntwo\nTHREE\n");
+  });
+
+  it("applies REM as an empty proposed file", () => {
+    expect(applyHashlinePatch("delete me\n", "[src/file.ts#ABCD]\nREM\n")).toBe(
+      "",
+    );
+  });
+
+  it("previews MV-only patches as raw hashline text", () => {
+    const patch = "[src/old.ts#ABCD]\nMV src/new.ts\n";
+    expect(applyHashlinePatch("content\n", patch)).toBe(patch);
+  });
+
+  it("previews block operations as raw hashline text", () => {
+    const patch = "[src/file.ts#ABCD]\nSWAP.BLK 4:\n+replacement\n";
+    expect(applyHashlinePatch("content\n", patch)).toBe(patch);
+  });
+
+  it("builds a full-file replacement patch for edited review output", () => {
+    const patch = buildHashlineReplacementPatch(
+      "[src/file.ts#ABCD]\nSWAP 1.=1:\n+old\n",
+      "a\nb\n",
+      "x\ny\n",
+    );
+    expect(patch).toBe("[src/file.ts#ABCD]\nSWAP 1.=2:\n+x\n+y\n+\n");
+    expect(applyHashlinePatch("a\nb\n", patch)).toBe("x\ny\n");
+  });
+
+  it("preserves MV in replacement patches after reviewer edits", () => {
+    const patch = buildHashlineReplacementPatch(
+      "[src/old.ts#ABCD]\nMV src/new.ts\nSWAP 1.=1:\n+hi\n",
+      "bye\n",
+      "hello\n",
+    );
+    expect(patch).toContain("MV src/new.ts");
+    expect(patch).toContain("+hello");
+    expect(applyHashlinePatch("bye\n", patch)).toBe("hello\n");
+  });
+});
+
 describe("computeProposed", () => {
   it("returns content for write tool", () => {
     const result = computeProposed("write", { content: "new content" }, "");
@@ -149,6 +261,15 @@ describe("computeProposed", () => {
       "hello world",
     );
     expect(result).toBe("hi world");
+  });
+
+  it("applies hashline input for edit tool", () => {
+    const result = computeProposed(
+      "edit",
+      { input: "[src/file.ts#ABCD]\nSWAP 1.=1:\n+hi\n" },
+      "hello\nworld\n",
+    );
+    expect(result).toBe("hi\nworld\n");
   });
 
   it("throws if edit has no edits array", () => {
