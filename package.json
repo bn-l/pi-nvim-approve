@@ -17,7 +17,7 @@
   "author": "",
   "repository": {
     "type": "git",
-    "url": ""
+    "url": "git+https://github.com/bn-l/pi-nvim-approve.git"
   },
   "files": [
     "src/**/*.ts",
